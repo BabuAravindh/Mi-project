@@ -1,0 +1,13 @@
+# Dependencies & virtual environments
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Local secrets
+.env
+
+# OS files
+.DS_Store
+Thumbs.db
