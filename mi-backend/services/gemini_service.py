@@ -187,7 +187,7 @@ def _call_gemini_once(file_bytes: bytes, mime_type: str, api_key: str, model: st
             }
         ],
         "generationConfig": {
-            "temperature": 0.1,
+            "temperature": 0.0,
             "responseMimeType": "application/json",
         },
     }
