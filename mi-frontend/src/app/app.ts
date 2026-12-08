@@ -1,15 +1,10 @@
-import { JsonPipe } from '@angular/common';
 import { Component, computed, inject, signal } from '@angular/core';
-import {
-  OcrResponse,
-  OcrService,
-  SaveInvoiceResponse,
-  TableRow,
-} from './services/ocr.service';
+import { firstValueFrom } from 'rxjs';
+import { OcrResponse, OcrService } from './services/ocr.service';
 
 @Component({
   selector: 'app-root',
-  imports: [JsonPipe],
+  imports: [],
   templateUrl: './app.html',
   styleUrl: './app.css',
 })
@@ -17,247 +12,154 @@ export class App {
   private readonly ocrService = inject(OcrService);
 
   protected readonly selectedFileName = signal<string | null>(null);
-  protected readonly imagePreviewUrl = signal<string | null>(null);
-  protected readonly fileDataUrl = signal<string | null>(null);
-  protected readonly isPdf = signal(false);
-  protected readonly isDragging = signal(false);
-  protected readonly isLoading = signal(false);
+  protected readonly isConverting = signal(false);
   protected readonly isSaving = signal(false);
-  protected readonly errorMessage = signal<string | null>(null);
-  protected readonly saveError = signal<string | null>(null);
-  protected readonly saveResult = signal<SaveInvoiceResponse | null>(null);
+  protected readonly status = signal('');
   protected readonly result = signal<OcrResponse | null>(null);
-  protected readonly activeTab = signal<'review' | 'tables' | 'json' | 'raw'>('review');
-  protected readonly copied = signal(false);
 
-  // Editable non-table object & tables array
-  protected readonly editableData = signal<Record<string, string>>({});
-  protected readonly editableTables = signal<TableRow[][]>([]);
-  protected readonly newFieldKey = signal('');
-  protected readonly newFieldValue = signal('');
+  protected readonly checks = computed(() => this.result()?.validation?.checks ?? []);
 
-  protected readonly dataKeys = computed(() => Object.keys(this.editableData()));
+  protected readonly passedCount = computed(
+    () => this.checks().filter((c) => c.passed).length
+  );
 
-  protected readonly currentPayload = computed(() => {
-    const res = this.result();
-    if (!res) return null;
-
-    // Omit empty non-table values
-    const cleanedData: Record<string, string> = {};
-    for (const [k, v] of Object.entries(this.editableData())) {
-      const key = k.trim();
-      const val = (v ?? '').trim();
-      if (key && val) {
-        cleanedData[key] = val;
-      }
-    }
-
-    return {
-      data: cleanedData,
-      tables: this.editableTables(),
-      raw_text: res.raw_text,
-      source_filename: this.selectedFileName(),
-    };
+  protected readonly scorePct = computed(() => {
+    const all = this.checks();
+    return all.length ? Math.floor((this.passedCount() / all.length) * 100) : 0;
   });
 
-  protected getTableColumns(table: TableRow[]): string[] {
-    if (!table.length) return [];
-    const cols: string[] = [];
-    for (const row of table) {
-      for (const k of Object.keys(row)) {
-        if (!cols.includes(k)) {
-          cols.push(k);
-        }
-      }
-    }
-    return cols;
+  protected readonly scoreText = computed(() =>
+    this.checks().length ? `${this.scorePct()}%` : '--'
+  );
+
+  protected readonly fillColor = computed(() =>
+    this.scorePct() === 100 ? '#16a34a' : '#dc2626'
+  );
+
+  protected readonly countText = computed(() => {
+    if (!this.result()) return 'No result yet';
+    return `${this.passedCount()} of ${this.checks().length} checks passed`;
+  });
+
+  protected readonly sortedChecks = computed(() =>
+    [...this.checks()].sort((a, b) => Number(a.passed) - Number(b.passed))
+  );
+
+  protected readonly canSave = computed(() => {
+    const all = this.checks();
+    return all.length > 0 && this.passedCount() === all.length;
+  });
+
+  protected readonly formattedJson = computed(() => {
+    const data = this.result();
+    return data ? JSON.stringify(data, null, 2) : 'Convert a file to see JSON here.';
+  });
+
+  private readAsDataUrl(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = () => reject(new Error('Failed to read file.'));
+      reader.readAsDataURL(file);
+    });
   }
 
-  protected onFileSelected(event: Event): void {
+  protected async convertFile(file: File): Promise<OcrResponse> {
+    const dataUrl = await this.readAsDataUrl(file);
+    try {
+      return await firstValueFrom(this.ocrService.extractInvoice(dataUrl));
+    } catch (err: any) {
+      const msg =
+        err?.error?.error ||
+        err?.message ||
+        'Failed to convert file via POST /ocr';
+      throw new Error(msg);
+    }
+  }
+
+  protected async saveToDb(data: OcrResponse): Promise<void> {
+    try {
+      await firstValueFrom(
+        this.ocrService.saveInvoice({
+          ...data,
+          source_filename: this.selectedFileName(),
+        })
+      );
+    } catch (err: any) {
+      const msg =
+        err?.error?.error ||
+        err?.message ||
+        'Failed to save invoice via POST /invoices';
+      throw new Error(msg);
+    }
+  }
+
+  protected onFileChange(event: Event): void {
     const input = event.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (file) {
-      this.loadFile(file);
-    }
-  }
-
-  protected onDragOver(event: DragEvent): void {
-    event.preventDefault();
-    this.isDragging.set(true);
-  }
-
-  protected onDragLeave(event: DragEvent): void {
-    event.preventDefault();
-    this.isDragging.set(false);
-  }
-
-  protected onDrop(event: DragEvent): void {
-    event.preventDefault();
-    this.isDragging.set(false);
-    const file = event.dataTransfer?.files?.[0];
-    if (file) {
-      this.loadFile(file);
-    }
-  }
-
-  private loadFile(file: File): void {
-    const isPdfFile =
-      file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-    const isImageFile = file.type.startsWith('image/');
-
-    if (!isImageFile && !isPdfFile) {
-      this.errorMessage.set('Please select a valid image or PDF file (PNG, JPG, WebP, PDF).');
-      return;
-    }
-    this.errorMessage.set(null);
-    this.saveError.set(null);
-    this.saveResult.set(null);
+    const file = input.files?.[0] ?? null;
+    this.selectedFileName.set(file ? file.name : null);
     this.result.set(null);
-    this.selectedFileName.set(file.name);
-    this.isPdf.set(isPdfFile);
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = reader.result as string;
-      this.fileDataUrl.set(dataUrl);
-      this.imagePreviewUrl.set(isPdfFile ? null : dataUrl);
-    };
-    reader.readAsDataURL(file);
+    this.status.set('');
   }
 
-  protected extractData(): void {
-    const payload = this.fileDataUrl();
-    if (!payload || this.isLoading()) {
-      return;
-    }
-
-    this.isLoading.set(true);
-    this.errorMessage.set(null);
-    this.saveError.set(null);
-    this.saveResult.set(null);
-
-    this.ocrService.extractInvoice(payload).subscribe({
-      next: (res) => {
-        this.result.set(res);
-        this.editableData.set({ ...(res.data || {}) });
-        this.editableTables.set(
-          (res.tables || []).map((table) => table.map((row) => ({ ...row })))
-        );
-        this.activeTab.set('review');
-        this.isLoading.set(false);
-      },
-      error: (err) => {
-        const msg =
-          err?.error?.error ||
-          err?.message ||
-          'Failed to connect to OCR backend at http://localhost:3000/ocr';
-        this.errorMessage.set(msg);
-        this.isLoading.set(false);
-      },
-    });
-  }
-
-  protected updateDataField(key: string, value: string): void {
-    this.editableData.update((curr) => ({ ...curr, [key]: value }));
-  }
-
-  protected removeDataField(key: string): void {
-    this.editableData.update((curr) => {
-      const next = { ...curr };
-      delete next[key];
-      return next;
-    });
-  }
-
-  protected addDataField(): void {
-    const key = this.newFieldKey().trim();
-    const value = this.newFieldValue().trim();
-    if (!key || !value) return;
-    this.editableData.update((curr) => ({ ...curr, [key]: value }));
-    this.newFieldKey.set('');
-    this.newFieldValue.set('');
-  }
-
-  protected updateTableCell(
-    tableIndex: number,
-    rowIndex: number,
-    col: string,
-    value: string
-  ): void {
-    this.editableTables.update((tables) =>
-      tables.map((table, ti) => {
-        if (ti !== tableIndex) return table;
-        return table.map((row, ri) => (ri === rowIndex ? { ...row, [col]: value } : row));
-      })
-    );
-  }
-
-  protected addTableRow(tableIndex: number): void {
-    this.editableTables.update((tables) =>
-      tables.map((table, ti) => {
-        if (ti !== tableIndex) return table;
-        const cols = this.getTableColumns(table);
-        const emptyRow: TableRow = {};
-        for (const c of cols) {
-          emptyRow[c] = '';
-        }
-        return [...table, emptyRow];
-      })
-    );
-  }
-
-  protected removeTableRow(tableIndex: number, rowIndex: number): void {
-    this.editableTables.update((tables) =>
-      tables.map((table, ti) =>
-        ti === tableIndex ? table.filter((_, ri) => ri !== rowIndex) : table
-      )
-    );
-  }
-
-  protected saveToDb(): void {
-    const payload = this.currentPayload();
-    if (!payload || this.isSaving()) {
-      return;
-    }
-
-    this.isSaving.set(true);
-    this.saveError.set(null);
-    this.saveResult.set(null);
-
-    this.ocrService.saveInvoice(payload).subscribe({
-      next: (res) => {
-        this.saveResult.set(res);
-        this.isSaving.set(false);
-      },
-      error: (err) => {
-        const msg =
-          err?.error?.error ||
-          err?.message ||
-          'Failed to save structured document to http://localhost:3000/invoices';
-        this.saveError.set(msg);
-        this.isSaving.set(false);
-      },
-    });
-  }
-
-  protected clear(): void {
+  protected clear(fileInput: HTMLInputElement): void {
+    fileInput.value = '';
     this.selectedFileName.set(null);
-    this.imagePreviewUrl.set(null);
-    this.fileDataUrl.set(null);
-    this.isPdf.set(false);
     this.result.set(null);
-    this.saveResult.set(null);
-    this.saveError.set(null);
-    this.errorMessage.set(null);
-    this.editableData.set({});
-    this.editableTables.set([]);
+    this.status.set('');
   }
 
-  protected copyJson(): void {
-    const data = this.currentPayload();
+  protected async onConvert(fileInput: HTMLInputElement): Promise<void> {
+    const file = fileInput.files?.[0];
+    if (!file) {
+      this.status.set('Choose a file first.');
+      return;
+    }
+
+    this.selectedFileName.set(file.name);
+    this.result.set(null);
+    this.isConverting.set(true);
+    this.status.set('Converting...');
+
+    try {
+      const data = await this.convertFile(file);
+      this.result.set(data);
+      this.status.set(`Done: ${file.name}`);
+    } catch (err: any) {
+      this.status.set(err?.message || 'Conversion failed.');
+    } finally {
+      this.isConverting.set(false);
+    }
+  }
+
+  protected async onCopy(): Promise<void> {
+    await navigator.clipboard.writeText(this.formattedJson());
+    this.status.set('JSON copied.');
+  }
+
+  protected onDownload(): void {
+    const data = this.result();
     if (!data) return;
-    navigator.clipboard.writeText(JSON.stringify(data, null, 2));
-    this.copied.set(true);
-    setTimeout(() => this.copied.set(false), 1800);
+    const blob = new Blob([this.formattedJson()], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${data.header?.['invoice_no'] || 'invoice'}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  protected async onSave(): Promise<void> {
+    const data = this.result();
+    if (!data || this.isSaving()) return;
+    this.isSaving.set(true);
+    try {
+      await this.saveToDb(data);
+      this.status.set('Saved to DB.');
+    } catch (err: any) {
+      this.status.set(err?.message || 'Save failed.');
+    } finally {
+      this.isSaving.set(false);
+    }
   }
 }

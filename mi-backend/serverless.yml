@@ -79,9 +79,6 @@ functions:
     handler: handler.ocr
     timeout: 30
     memorySize: 1024
-    # Uncomment and set your Tesseract Lambda Layer ARN for AWS deployment:
-    # layers:
-    #   - arn:aws:lambda:<region>:<account>:layer:tesseract-ocr:<version>
     events:
       - httpApi:
           path: /ocr

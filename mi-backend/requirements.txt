@@ -1,6 +1,1 @@
-pytesseract
-Pillow
 pymupdf
-pdfplumber
-opencv-python-headless
-numpy

@@ -2,27 +2,25 @@ import { HttpClient } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { Observable } from 'rxjs';
 
-export type TableRow = Record<string, string>;
-
-export interface ValidationResult {
+export interface ValidationCheck {
+  name: string;
   passed: boolean;
-  warnings: string[];
+  detail: string;
+}
+
+export interface ValidationSummary {
+  passed: boolean;
+  checks: ValidationCheck[];
 }
 
 export interface OcrResponse {
-  data: Record<string, string>;
-  tables: TableRow[][];
-  raw_text: string;
-  extractor?: string;
-  accuracy_score?: number;
-  validation?: ValidationResult;
-  fallback_reason?: string;
+  header: Record<string, string>;
+  items: Record<string, string | number | null>[];
+  totals: Record<string, string | number | null>;
+  validation: ValidationSummary;
 }
 
-export interface SaveInvoiceRequest {
-  data: Record<string, string>;
-  tables: TableRow[][];
-  raw_text: string;
+export interface SaveInvoiceRequest extends OcrResponse {
   source_filename: string | null;
 }
 

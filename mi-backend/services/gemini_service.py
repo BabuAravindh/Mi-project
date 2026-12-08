@@ -30,28 +30,23 @@ def get_gemini_config() -> tuple[str | None, str]:
     return api_key, model
 
 
-_GEMINI_PROMPT = """You are a precise document and invoice extraction engine.
-Analyze the attached image or PDF (which may be noisy, skewed, or a multi-layout document with tables, grids, or key-value fields).
-
-Return ONLY valid JSON with this exact structure:
+_GEMINI_PROMPT = """You are a high-precision document and invoice extraction engine.
+Analyze the attached PDF or image and return ONLY clean, easy-to-read JSON with this exact structure:
 {
+  "accuracy_score": 98,
   "data": {
     "Key Name": "Value"
   },
-  "tables": [
-    [
-      { "Column Name": "Cell Value" }
-    ]
-  ],
-  "accuracy_score": 0,
-  "raw_text": ""
+  "items": [
+    { "Column Name": "Value" }
+  ]
 }
 
 Strict rules:
-1. "data" must be a single flat JSON object of non-table key-value pairs. OMIT any key that has no value, is empty, or is null.
-2. "tables" must be an array of tables, where each table is an array of objects mapping exact "Column Name" to "Cell Value" strings. Keep all columns present in each row.
-3. "accuracy_score" must be an integer from 0 to 100 estimating your extraction confidence based on image/text clarity, completeness, and numeric consistency.
-4. "raw_text" should contain the readable plain text transcription of the document.
+1. "data": a single flat object of all non-table key-value fields and summary totals (e.g., Invoice No, Date, Dealer Name, Customer Name, GSTIN, Grand Total). OMIT any key whose value is empty or null.
+2. "items": a single clean array of line-item objects (using the exact column names from the document). If there are no line items, return [].
+3. "accuracy_score": integer 0-100 reflecting extraction confidence and arithmetic consistency.
+4. Keep the JSON neat, concise, and free of raw text dumps or nested arrays of arrays.
 """
 
 
@@ -64,34 +59,33 @@ def _sanitize_gemini_payload(raw_json: dict[str, Any]) -> dict[str, Any]:
         if key and val:
             cleaned_data[key] = val
 
-    raw_tables = raw_json.get("tables") if isinstance(raw_json.get("tables"), list) else []
-    cleaned_tables: list[list[dict[str, str]]] = []
-    for table in raw_tables:
-        if not isinstance(table, list):
-            continue
-        rows_out: list[dict[str, str]] = []
-        for row in table:
-            if isinstance(row, dict):
-                rows_out.append({str(c): ("" if val is None else str(val)) for c, val in row.items()})
-        if rows_out:
-            cleaned_tables.append(rows_out)
+    raw_items = raw_json.get("items") if isinstance(raw_json.get("items"), list) else []
+    cleaned_items: list[dict[str, str]] = []
+    for row in raw_items:
+        if isinstance(row, dict):
+            cleaned_row = {
+                str(c).strip(): ("" if val is None else str(val).strip())
+                for c, val in row.items()
+                if str(c).strip()
+            }
+            if any(cleaned_row.values()):
+                cleaned_items.append(cleaned_row)
 
-    score_raw = raw_json.get("accuracy_score", 85)
+    score_raw = raw_json.get("accuracy_score", 95)
     try:
         accuracy_score = max(0, min(100, int(round(float(score_raw)))))
     except (TypeError, ValueError):
-        accuracy_score = 85
+        accuracy_score = 95
 
     return {
-        "data": cleaned_data,
-        "tables": cleaned_tables,
         "accuracy_score": accuracy_score,
-        "raw_text": str(raw_json.get("raw_text") or "").strip(),
+        "data": cleaned_data,
+        "items": cleaned_items,
     }
 
 
 def extract_with_gemini(file_bytes: bytes, mime_type: str) -> dict[str, Any]:
-    """Call Gemini generateContent API to extract structured data, tables, and accuracy score."""
+    """Call Gemini generateContent API to extract neat JSON with accuracy_score."""
     api_key, model = get_gemini_config()
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is not configured")
@@ -112,7 +106,7 @@ def extract_with_gemini(file_bytes: bytes, mime_type: str) -> dict[str, Any]:
             }
         ],
         "generationConfig": {
-            "temperature": 0.1,
+            "temperature": 0.0,
             "responseMimeType": "application/json",
         },
     }
@@ -141,6 +135,4 @@ def extract_with_gemini(file_bytes: bytes, mime_type: str) -> dict[str, Any]:
         raise RuntimeError("Gemini API returned empty content")
 
     parsed = json.loads(text_out)
-    sanitized = _sanitize_gemini_payload(parsed)
-    sanitized["extractor"] = model
-    return sanitized
+    return _sanitize_gemini_payload(parsed)

@@ -1,268 +1,88 @@
-<div class="page">
-  <header class="topbar">
-    <div>
-      <h1>Document OCR &amp; Structured Review</h1>
-      <p class="subtitle">Upload a noisy photo or PDF, review &amp; edit extracted key-value data and tables</p>
+<h1>Invoice PDF to JSON</h1>
+
+<div class="top">
+  <div class="card">
+    <div class="row between">
+      <h2>Upload Digital PDF</h2>
+      <button type="button" id="clear" (click)="clear(fileInput)">Clear</button>
     </div>
-    <div class="endpoint-badges">
-      <span class="endpoint-badge">POST /ocr</span>
-      <span class="endpoint-badge">POST /invoices</span>
-    </div>
-  </header>
-
-  <main class="workspace">
-    <section class="panel upload-panel">
-      <div class="panel-header">
-        <h2>1. Upload Photo or PDF</h2>
-        @if (selectedFileName()) {
-          <button type="button" class="btn-ghost" (click)="clear()">Clear</button>
-        }
-      </div>
-
-      <label
-        class="dropzone"
-        [class.dragging]="isDragging()"
-        [class.has-image]="!!imagePreviewUrl() || isPdf()"
-        (dragover)="onDragOver($event)"
-        (dragleave)="onDragLeave($event)"
-        (drop)="onDrop($event)"
-      >
-        <input type="file" accept="image/*,application/pdf,.pdf" (change)="onFileSelected($event)" hidden />
-
-        @if (imagePreviewUrl()) {
-          <img [src]="imagePreviewUrl()" alt="Uploaded document preview" class="preview-img" />
-        } @else if (isPdf()) {
-          <div class="dropzone-placeholder">
-            <span class="pdf-badge">PDF</span>
-            <p class="drop-title">{{ selectedFileName() }}</p>
-            <p class="drop-hint">Ready to extract key-value data and tables</p>
-          </div>
-        } @else {
-          <div class="dropzone-placeholder">
-            <span class="upload-icon">&#8679;</span>
-            <p class="drop-title">Drop an image or PDF here, or click to browse</p>
-            <p class="drop-hint">Supports PNG, JPG, JPEG, WebP, PDF</p>
-          </div>
-        }
-      </label>
-
-      @if (selectedFileName()) {
-        <p class="file-name">{{ selectedFileName() }}</p>
-      }
-
+    <div class="row">
+      <input
+        #fileInput
+        type="file"
+        id="file"
+        accept=".pdf,application/pdf"
+        (change)="onFileChange($event)"
+      />
       <button
         type="button"
-        class="btn-primary"
-        [disabled]="!fileDataUrl() || isLoading()"
-        (click)="extractData()"
+        class="blue"
+        id="convert"
+        [disabled]="isConverting()"
+        (click)="onConvert(fileInput)"
       >
-        @if (isLoading()) {
-          Extracting...
-        } @else {
-          Extract Structured Data
-        }
+        Convert to JSON
       </button>
+    </div>
+    <p class="muted" id="status" style="margin-top: 8px">{{ status() }}</p>
+  </div>
 
-      @if (errorMessage()) {
-        <div class="error-box" role="alert">{{ errorMessage() }}</div>
-      }
-    </section>
+  <div class="card">
+    <h2>Validation Score</h2>
+    <div id="score">{{ scoreText() }}</div>
+    <div class="bar">
+      <div
+        id="fill"
+        [style.width.%]="scorePct()"
+        [style.background]="fillColor()"
+      ></div>
+    </div>
+    <p class="muted" id="count">{{ countText() }}</p>
+  </div>
+</div>
 
-    <section class="panel output-panel">
-      <div class="panel-header">
-        <h2>2. Review, Edit &amp; Save</h2>
-        @if (result()) {
-          <div class="header-actions">
-            <button type="button" class="btn-secondary" (click)="copyJson()">
-              {{ copied() ? 'Copied!' : 'Copy JSON' }}
-            </button>
-            <button
-              type="button"
-              class="btn-save"
-              [disabled]="isSaving()"
-              (click)="saveToDb()"
-            >
-              @if (isSaving()) {
-                Saving...
-              } @else {
-                Save to DB
-              }
-            </button>
-          </div>
-        }
+<div class="main">
+  <div class="card">
+    <div class="row between">
+      <h2>JSON Output</h2>
+      <div class="row">
+        <button type="button" id="copy" [disabled]="!result()" (click)="onCopy()">
+          Copy
+        </button>
+        <button type="button" id="download" [disabled]="!result()" (click)="onDownload()">
+          Download
+        </button>
+        <button
+          type="button"
+          class="green"
+          id="save"
+          [disabled]="!canSave() || isSaving()"
+          (click)="onSave()"
+        >
+          Save to DB
+        </button>
       </div>
+    </div>
+    <pre id="json">{{ formattedJson() }}</pre>
+  </div>
 
-      @if (saveError()) {
-        <div class="error-box" role="alert">{{ saveError() }}</div>
-      }
-
-      @if (saveResult(); as saved) {
-        <div class="success-box" role="status">
-          <strong>Prepared for PostgreSQL</strong> — ID: <code>{{ saved.invoice_id }}</code>
-          <p class="success-sub">{{ saved.message }}</p>
-        </div>
-      }
-
-      @if (result(); as res) {
-        <div class="metrics-bar">
-          @if (res.accuracy_score !== undefined) {
-            <span
-              class="score-badge"
-              [class.high]="res.accuracy_score >= 85"
-              [class.medium]="res.accuracy_score >= 60 && res.accuracy_score < 85"
-              [class.low]="res.accuracy_score < 60"
-            >
-              Accuracy Score: {{ res.accuracy_score }}%
-            </span>
-          }
-          @if (res.extractor) {
-            <span class="extractor-badge">Engine: {{ res.extractor }}</span>
-          }
-        </div>
-        @if (res.validation && !res.validation.passed) {
-          <div class="warning-box" role="status">
-            <strong>Needs Review ({{ res.validation.warnings.length }})</strong>
-            <ul class="warning-list">
-              @for (w of res.validation.warnings; track $index) {
-                <li>{{ w }}</li>
-              }
-            </ul>
+  <div class="card">
+    <div class="row between">
+      <h2>Pass Conditions</h2>
+      <span class="muted">Failed checks show first</span>
+    </div>
+    <ul id="checks">
+      @for (c of sortedChecks(); track c.name) {
+        <li>
+          <span class="tag" [class.pass]="c.passed" [class.fail]="!c.passed">
+            {{ c.passed ? 'PASS' : 'FAIL' }}
+          </span>
+          <div>
+            <div class="name">{{ c.name }}</div>
+            <div class="detail">{{ c.detail }}</div>
           </div>
-        }
-        <div class="tabs" role="tablist">
-          <button
-            type="button"
-            class="tab"
-            [class.active]="activeTab() === 'review'"
-            (click)="activeTab.set('review')"
-          >
-            Non-Table Data ({{ dataKeys().length }})
-          </button>
-          <button
-            type="button"
-            class="tab"
-            [class.active]="activeTab() === 'tables'"
-            (click)="activeTab.set('tables')"
-          >
-            Tables ({{ editableTables().length }})
-          </button>
-          <button
-            type="button"
-            class="tab"
-            [class.active]="activeTab() === 'json'"
-            (click)="activeTab.set('json')"
-          >
-            JSON
-          </button>
-          <button
-            type="button"
-            class="tab"
-            [class.active]="activeTab() === 'raw'"
-            (click)="activeTab.set('raw')"
-          >
-            Raw Text
-          </button>
-        </div>
-
-        <div class="tab-content">
-          @if (activeTab() === 'review') {
-            <div class="review-sections">
-              <div class="sub-section">
-                <h3>Key : Value Fields (empty values omitted on save)</h3>
-                @if (dataKeys().length > 0) {
-                  <div class="flex-list">
-                    @for (key of dataKeys(); track key) {
-                      <div class="flex-row">
-                        <input type="text" [value]="key" readonly />
-                        <input
-                          type="text"
-                          [value]="editableData()[key]"
-                          (input)="updateDataField(key, $any($event.target).value)"
-                        />
-                        <button type="button" class="btn-danger-ghost" (click)="removeDataField(key)">✕</button>
-                      </div>
-                    }
-                  </div>
-                } @else {
-                  <p class="empty-hint">No non-table key:value pairs detected.</p>
-                }
-              </div>
-
-              <div class="sub-section">
-                <h3>Add Key : Value Field</h3>
-                <div class="flex-row">
-                  <input
-                    type="text"
-                    placeholder="Key"
-                    [value]="newFieldKey()"
-                    (input)="newFieldKey.set($any($event.target).value)"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Value"
-                    [value]="newFieldValue()"
-                    (input)="newFieldValue.set($any($event.target).value)"
-                  />
-                  <button type="button" class="btn-secondary btn-sm" (click)="addDataField()">+ Add</button>
-                </div>
-              </div>
-            </div>
-          } @else if (activeTab() === 'tables') {
-            @if (editableTables().length > 0) {
-              <div class="review-sections">
-                @for (table of editableTables(); track $index; let ti = $index) {
-                  <div class="sub-section">
-                    <div class="sub-header">
-                      <h3>Table #{{ ti + 1 }} ({{ table.length }} rows)</h3>
-                      <button type="button" class="btn-secondary btn-sm" (click)="addTableRow(ti)">+ Add Row</button>
-                    </div>
-                    <div class="table-scroll">
-                      <table class="edit-table">
-                        <thead>
-                          <tr>
-                            @for (col of getTableColumns(table); track col) {
-                              <th>{{ col }}</th>
-                            }
-                            <th></th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          @for (row of table; track $index; let ri = $index) {
-                            <tr>
-                              @for (col of getTableColumns(table); track col) {
-                                <td>
-                                  <input
-                                    type="text"
-                                    [value]="row[col] ?? ''"
-                                    (input)="updateTableCell(ti, ri, col, $any($event.target).value)"
-                                  />
-                                </td>
-                              }
-                              <td>
-                                <button type="button" class="btn-danger-ghost" (click)="removeTableRow(ti, ri)">✕</button>
-                              </td>
-                            </tr>
-                          }
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                }
-              </div>
-            } @else {
-              <p class="empty-state">No table structures detected.</p>
-            }
-          } @else if (activeTab() === 'json') {
-            <pre class="code-block">{{ currentPayload() | json }}</pre>
-          } @else {
-            <pre class="code-block">{{ res.raw_text || '(empty)' }}</pre>
-          }
-        </div>
-      } @else {
-        <div class="empty-output">
-          <p>Upload a photo or PDF and click <strong>Extract Structured Data</strong> to review and edit fields here.</p>
-        </div>
+        </li>
       }
-    </section>
-  </main>
+    </ul>
+  </div>
 </div>

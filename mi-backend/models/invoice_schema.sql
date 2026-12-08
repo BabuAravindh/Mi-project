@@ -1,16 +1,17 @@
--- PostgreSQL schema for structured document extraction.
--- Non-table key:value pairs are stored in non_table_data (JSONB object, empty keys omitted).
--- Tables are stored in tables_data (JSONB array of arrays of {column_name: value} objects).
+-- PostgreSQL schema for structured invoice JSON extraction.
+-- Stores header (empty fields as ""), items (product rows only), totals (tax summary), and validation checks.
 
 CREATE TABLE IF NOT EXISTS invoices (
     id UUID PRIMARY KEY,
     invoice_no VARCHAR(100),
     invoice_date VARCHAR(50),
-    company_name VARCHAR(255),
+    dealer_name VARCHAR(255),
     customer_name VARCHAR(255),
-    non_table_data JSONB NOT NULL DEFAULT '{}'::jsonb,
-    tables_data JSONB NOT NULL DEFAULT '[]'::jsonb,
-    raw_text TEXT,
+    total_amount NUMERIC(14, 2),
+    header_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+    items_data JSONB NOT NULL DEFAULT '[]'::jsonb,
+    totals_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+    validation_data JSONB NOT NULL DEFAULT '{}'::jsonb,
     source_filename VARCHAR(255),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
