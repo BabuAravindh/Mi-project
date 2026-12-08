@@ -17,38 +17,27 @@ export class App {
   protected readonly status = signal('');
   protected readonly result = signal<OcrResponse | null>(null);
 
-  protected readonly checks = computed(() => this.result()?.validation?.checks ?? []);
-
-  protected readonly passedCount = computed(
-    () => this.checks().filter((c) => c.passed).length
+  protected readonly validationWarnings = computed(
+    () => this.result()?.validation?.warnings ?? []
   );
 
-  protected readonly scorePct = computed(() => {
-    const all = this.checks();
-    return all.length ? Math.floor((this.passedCount() / all.length) * 100) : 0;
-  });
+  protected readonly scorePct = computed(() => this.result()?.accuracy_score ?? 0);
 
   protected readonly scoreText = computed(() =>
-    this.checks().length ? `${this.scorePct()}%` : '--'
+    this.result() ? `${this.scorePct()}%` : '--'
   );
 
   protected readonly fillColor = computed(() =>
-    this.scorePct() === 100 ? '#16a34a' : '#dc2626'
+    this.scorePct() >= 90 ? '#16a34a' : this.scorePct() >= 70 ? '#d97706' : '#dc2626'
   );
 
   protected readonly countText = computed(() => {
     if (!this.result()) return 'No result yet';
-    return `${this.passedCount()} of ${this.checks().length} checks passed`;
+    const warnings = this.validationWarnings().length;
+    return warnings === 0 ? 'All checks passed' : `${warnings} warning(s)`;
   });
 
-  protected readonly sortedChecks = computed(() =>
-    [...this.checks()].sort((a, b) => Number(a.passed) - Number(b.passed))
-  );
-
-  protected readonly canSave = computed(() => {
-    const all = this.checks();
-    return all.length > 0 && this.passedCount() === all.length;
-  });
+  protected readonly canSave = computed(() => this.result()?.validation?.passed === true);
 
   protected readonly formattedJson = computed(() => {
     const data = this.result();
@@ -140,11 +129,14 @@ export class App {
   protected onDownload(): void {
     const data = this.result();
     if (!data) return;
+    const invoiceNo = Object.entries(data.data ?? {}).find(([key]) =>
+      /invoice\s*no/i.test(key)
+    )?.[1];
     const blob = new Blob([this.formattedJson()], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${data.header?.['invoice_no'] || 'invoice'}.json`;
+    a.download = `${invoiceNo || 'invoice'}.json`;
     a.click();
     URL.revokeObjectURL(url);
   }

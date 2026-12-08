@@ -1,9 +1,9 @@
-<h1>Invoice PDF to JSON</h1>
+<h1>Invoice Photo/PDF to JSON</h1>
 
 <div class="top">
   <div class="card">
     <div class="row between">
-      <h2>Upload Digital PDF</h2>
+      <h2>Upload Invoice (PDF or Photo)</h2>
       <button type="button" id="clear" (click)="clear(fileInput)">Clear</button>
     </div>
     <div class="row">
@@ -11,7 +11,7 @@
         #fileInput
         type="file"
         id="file"
-        accept=".pdf,application/pdf"
+        accept=".pdf,application/pdf,.jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
         (change)="onFileChange($event)"
       />
       <button
@@ -28,7 +28,7 @@
   </div>
 
   <div class="card">
-    <h2>Validation Score</h2>
+    <h2>Accuracy Score</h2>
     <div id="score">{{ scoreText() }}</div>
     <div class="bar">
       <div
@@ -68,18 +68,24 @@
 
   <div class="card">
     <div class="row between">
-      <h2>Pass Conditions</h2>
-      <span class="muted">Failed checks show first</span>
+      <h2>Validation</h2>
+      <span class="muted">Format/consistency warnings</span>
     </div>
     <ul id="checks">
-      @for (c of sortedChecks(); track c.name) {
+      @if (validationWarnings().length === 0) {
         <li>
-          <span class="tag" [class.pass]="c.passed" [class.fail]="!c.passed">
-            {{ c.passed ? 'PASS' : 'FAIL' }}
-          </span>
+          <span class="tag pass">PASS</span>
           <div>
-            <div class="name">{{ c.name }}</div>
-            <div class="detail">{{ c.detail }}</div>
+            <div class="name">No warnings</div>
+            <div class="detail">All format and consistency checks passed.</div>
+          </div>
+        </li>
+      }
+      @for (w of validationWarnings(); track w) {
+        <li>
+          <span class="tag fail">FAIL</span>
+          <div>
+            <div class="name">{{ w }}</div>
           </div>
         </li>
       }
