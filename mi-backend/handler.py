@@ -1,8 +1,16 @@
 import base64
 import json
+import os
+
+import pytesseract
 
 from services.invoice_service import prepare_invoice_records
 from services.ocr_service import extract_document_payload
+
+# Auto-detect Tesseract on Windows if not in PATH
+_WIN_TESSERACT = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+if os.name == "nt" and os.path.exists(_WIN_TESSERACT):
+    pytesseract.pytesseract.tesseract_cmd = _WIN_TESSERACT
 
 MAX_FILE_BYTES = 4 * 1024 * 1024  # Keep base64 requests under AWS Lambda's 6 MB sync limit
 
