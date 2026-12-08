@@ -2,6 +2,7 @@ import { Component, computed, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { OcrResponse, OcrService } from './services/ocr.service';
 
+
 @Component({
   selector: 'app-root',
   imports: [],

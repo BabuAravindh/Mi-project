@@ -3,8 +3,19 @@ import re
 from typing import Any
 
 import pymupdf
-from PIL import Image, ImageFilter, ImageOps
-import pytesseract
+try:
+    from PIL import Image, ImageFilter, ImageOps
+    _HAS_PIL = True
+except ImportError:
+    Image = ImageFilter = ImageOps = None
+    _HAS_PIL = False
+
+try:
+    import pytesseract
+    _HAS_PYTESSERACT = True
+except ImportError:
+    pytesseract = None
+    _HAS_PYTESSERACT = False
 
 from services.gemini_service import extract_with_gemini, get_gemini_config
 
