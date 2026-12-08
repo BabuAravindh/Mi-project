@@ -175,3 +175,97 @@ curl.exe -X POST "http://localhost:3000/ocr" `
 - **Database not connected yet**: `POST /invoices` prepares PostgreSQL records (`persisted: false`) without writing to a live database.
 - **4 MB payload cap**: Base64 requests are capped at 4 MB to stay under AWS Lambda's 6 MB synchronous limit.
 - **Not yet deployed/tested on live AWS Lambda**: Tested locally; `serverless.yml` runtime (`python3.9` vs `3.10+` type hints) and `pymupdf` version pinning (`pymupdf==1.24.14` to stay under the 250 MB unzipped limit) should be aligned before deploying to AWS.
+
+---
+
+## 6. Image (Photo) to JSON — Vision/OCR Pipeline
+
+### 6.1 Overview
+This feature converts a photo or scanned image of a tax invoice (PNG/JPEG/WEBP) into the same structured, validated JSON shape as the PDF pipeline, using **Gemini Vision** as the sole extractor — there is no local OCR fallback for standalone photo uploads.
+
+- **Supported**: PNG, JPEG, WEBP photos of tax invoices — skewed, glare-affected, or at an angle; files up to **4 MB**.
+- **Why a separate pipeline from PDFs**: a photo has no selectable text layer, so exact `(x, y)` word coordinates aren't reliable enough for the strict arithmetic checks the PDF pipeline runs. This path instead asks a vision model to read the document directly, then runs format/checksum validation on whatever it returns.
+
+### 6.2 How It Works
+```text
+Angular UI (upload image, base64)
+  -> AWS Lambda / API Gateway (POST /ocr)
+  -> _detect_mime_type (sniff PNG/JPEG/WEBP header bytes)
+  -> Gemini Vision (only extractor): generateContent w/ image + extraction prompt, temperature 0.0
+       -> _sanitize_image_payload (drop empty values, dedupe values/rows)
+     -- on Gemini failure/missing API key: raises, no fallback attempted --
+  -> validate_extracted_payload (format/checksum checks -> accuracy_score)
+  -> Clean JSON response + accuracy_score/warnings UI
+```
+
+### 6.3 Checks Run (`validate_extracted_payload`)
+Unlike the PDF pipeline (which reports a `checks` array), the image pipeline reports `{ passed, warnings }`, with `accuracy_score` derived as the **pass rate of these checks** (not a self-reported confidence number from the model):
+- **Content presence**: at least one key-value field or table row was extracted.
+- **PAN format**: any key containing `pan` must match `^[A-Z]{5}\d{4}[A-Z]$`.
+- **GSTIN checksum**: any key containing `gstn`/`gstin` must pass the 15-char + mod-36 checksum (`gstin_ok`). If it fails, a single-character OCR look-alike swap (`I/1`, `O/0`, `S/5`, `B/8`, `Z/2`) is tried, and the value is **auto-corrected in place** if exactly one swap restores a valid checksum.
+- **IRN format**: any key named `irn` must be exactly 64 hex characters (`[0-9a-fA-F]{64}`). This has no internal checksum, so unlike GSTIN it **cannot be auto-corrected** — a misread character here will always surface as a warning.
+- **PAN ↔ GSTIN cross-check**: PAN digits must match digits `[2:12]` of at least one detected GSTIN.
+
+### 6.4 API
+
+#### `POST /ocr`
+**Request (`application/json`):**
+```json
+{
+  "image": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAA..."
+}
+```
+
+**Response (`200 OK`):**
+```json
+{
+  "data": {
+    "Dealer Name": "GRG GLOBAL VENTURE",
+    "Invoice No": "S4DABIJ04790",
+    "DLR GSTN NO": "33AAEFC3377J1ZG",
+    "PAN NO": "AAEFC3377J"
+  },
+  "tables": [
+    [
+      { "SN": "0001", "PartNo": "56540B4000", "Part Name": "INR BALL JOINT ASSY", "Qty": "3", "Taxable Value": "2,321.52" }
+    ]
+  ],
+  "raw_text": "TAX INVOICE\nDealer Name: GRG GLOBAL VENTURE\n...",
+  "extractor": "gemini-3.5-flash-lite",
+  "accuracy_score": 83,
+  "validation": {
+    "passed": false,
+    "warnings": ["IRN: expected 64-character hex IRN"]
+  }
+}
+```
+If Gemini fails or no API key is configured, the request fails with `HTTP 500` and `{"error": "Vision extraction unavailable: <reason>"}` — there is no fallback result for photo uploads.
+
+### 6.5 Setup
+
+| Layer | Package | Purpose |
+|---|---|---|
+| Backend (Python) | **`google generativelanguage REST API`** (via `urllib`, no SDK) | Sends the image + prompt to Gemini Vision, retries 429/500/502/503/504 |
+
+### Environment (`mi-backend/.env`)
+```text
+GEMINI_API_KEY=your-api-key
+GEMINI_MODEL=gemini-2.5-flash   # optional, defaults to gemini-2.5-flash
+```
+
+### `curl` Test
+```powershell
+$b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes("invoice-photo.png"))
+curl.exe -X POST "http://localhost:3000/ocr" `
+  -H "Content-Type: application/json" `
+  -d "{`"image`":`"data:image/png;base64,$b64`"}"
+```
+**Expected result**: HTTP `200` JSON with `data`, `tables`, `raw_text`, `extractor`, `accuracy_score`, and `validation`.
+
+### 6.6 Limitations
+- **No ground-truth completeness check**: `accuracy_score` reflects only the format/checksum checks that *ran* on fields the model chose to return — if a field (e.g. IRN) is omitted entirely rather than misread, no check runs against it and the score isn't penalized for the omission.
+- **Non-deterministic extraction**: even at `temperature: 0.0`, Gemini can extract a different subset of fields across identical calls on the same image, so `accuracy_score` can vary run-to-run.
+- **IRN cannot be auto-corrected**: it has no embedded checksum (unlike GSTIN), so a misread hex character always surfaces as a warning with no way to algorithmically confirm/fix the correct digit.
+- **Photo quality is the ceiling**: blur, skew, glare, and low resolution directly degrade Gemini's reading; no pre-upload image-quality validation is performed (only file size and MIME-type sniffing happen before the file is sent for extraction).
+- **No local OCR fallback**: unlike the scanned-PDF path, a photo upload has no Tesseract/OpenCV backup — if Gemini is unreachable, errors, or `GEMINI_API_KEY` isn't set, the request fails outright (`HTTP 500`) instead of returning a lower-confidence local-OCR result.
+- **4 MB payload cap**: same Lambda base64 limit as the PDF pipeline.

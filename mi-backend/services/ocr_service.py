@@ -39,8 +39,10 @@ except ImportError:
 
 
 # ============================================================================
-# Pipeline A: Gemini Vision (primary) + local Tesseract/OpenCV OCR (fallback).
-# Used for photos and scanned PDFs (anything without reliable selectable text).
+# Pipeline A: Gemini Vision (primary), used for photos and scanned PDFs (anything
+# without reliable selectable text). Photos have no fallback if Gemini is
+# unavailable; scanned PDF pages still fall back to local Tesseract/OpenCV OCR
+# (process_image_bytes below, reused by process_pdf_bytes).
 # ============================================================================
 
 
@@ -495,15 +497,27 @@ def _try_fix_gstin(value: str) -> str | None:
 def validate_extracted_payload(
     data_obj: dict[str, str], tables: list[list[dict[str, str]]]
 ) -> dict[str, Any]:
-    """Run non-blocking format and consistency checks on whatever fields/tables were detected.
+    """Run non-blocking format/consistency checks on whatever fields/tables were detected,
+    and derive accuracy_score as the pass rate of those checks (same approach as the
+    digital-PDF pipeline's validate_invoice_data), instead of trusting a model's own
+    self-reported confidence number, which is unverifiable and inconsistent call-to-call.
 
     Auto-corrects GSTIN values that fail checksum due to a single OCR look-alike
     misread (e.g. "1" read as "I") when exactly one correction restores a valid checksum.
     """
-    warnings: list[str] = []
+    checks: list[dict[str, Any]] = []
 
-    if not data_obj and not tables:
-        warnings.append("No structured key-value fields or tables detected")
+    def add_check(name: str, passed: bool, detail: str) -> None:
+        checks.append({"name": name, "passed": bool(passed), "detail": detail})
+
+    has_content = bool(data_obj) or bool(tables)
+    add_check(
+        "structured_content_extracted",
+        has_content,
+        f"{len(data_obj)} field(s), {sum(len(t) for t in tables)} table row(s)"
+        if has_content
+        else "No structured key-value fields or tables detected",
+    )
 
     pan_val: str | None = None
     gstin_vals: list[tuple[str, str]] = []
@@ -512,8 +526,8 @@ def validate_extracted_payload(
         lk = key.lower()
         if "pan" in lk:
             pan_val = val.strip().upper()
-            if not re.fullmatch(r"[A-Z]{5}\d{4}[A-Z]", pan_val):
-                warnings.append(f"{key}: invalid PAN format ({val})")
+            pan_ok = bool(re.fullmatch(r"[A-Z]{5}\d{4}[A-Z]", pan_val))
+            add_check(f"{key}_format", pan_ok, pan_val if pan_ok else f"{key}: invalid PAN format ({val})")
         elif "gstn" in lk or "gstin" in lk:
             cleaned_val = val.strip().upper()
             if not gstin_ok(cleaned_val):
@@ -521,20 +535,33 @@ def validate_extracted_payload(
                 if fixed:
                     data_obj[key] = fixed
                     cleaned_val = fixed
-                else:
-                    warnings.append(f"{key}: invalid GSTIN checksum or format ({val})")
             gstin_vals.append((key, cleaned_val))
+            checksum_ok = gstin_ok(cleaned_val)
+            add_check(
+                f"{key}_checksum",
+                checksum_ok,
+                cleaned_val if checksum_ok else f"{key}: invalid GSTIN checksum or format ({val})",
+            )
         elif lk == "irn":
-            if not re.fullmatch(r"[0-9a-fA-F]{64}", val.strip()):
-                warnings.append(f"{key}: expected 64-character hex IRN")
+            irn_ok = bool(re.fullmatch(r"[0-9a-fA-F]{64}", val.strip()))
+            add_check(f"{key}_format", irn_ok, val if irn_ok else f"{key}: expected 64-character hex IRN")
 
     if pan_val and gstin_vals:
-        if not any(g_val[2:12] == pan_val for _, g_val in gstin_vals if len(g_val) >= 12):
-            warnings.append("PAN does not match digits [2:12] of any detected GSTIN")
+        match = any(g_val[2:12] == pan_val for _, g_val in gstin_vals if len(g_val) >= 12)
+        add_check(
+            "pan_matches_gstin",
+            match,
+            "PAN matches GSTIN" if match else "PAN does not match digits [2:12] of any detected GSTIN",
+        )
+
+    passed = all(c["passed"] for c in checks)
+    warnings = [c["detail"] for c in checks if not c["passed"]]
+    accuracy_score = round(100 * sum(1 for c in checks if c["passed"]) / len(checks))
 
     return {
-        "passed": len(warnings) == 0,
+        "passed": passed,
         "warnings": warnings,
+        "accuracy_score": accuracy_score,
     }
 
 
@@ -552,57 +579,45 @@ def _detect_mime_type(file_bytes: bytes, is_pdf: bool, explicit_mime: str | None
     return "image/png"
 
 
-def _compute_fallback_accuracy(
-    data_obj: dict[str, str],
-    tables: list[list[dict[str, str]]],
-    validation: dict[str, Any],
-    is_pdf: bool,
-) -> int:
-    if not data_obj and not tables:
-        return 15
-    score = 92 if is_pdf else 78
-    if data_obj and tables:
-        score += 5
-    score -= min(30, len(validation.get("warnings") or []) * 8)
-    return max(0, min(100, score))
-
-
 def _extract_via_ocr_pipeline(
     file_bytes: bytes,
     is_pdf: bool,
     mime_type: str | None = None,
 ) -> dict[str, Any]:
-    """Extract {data, tables, raw_text, accuracy_score, validation} via Gemini (primary)
-    with local Tesseract/OpenCV OCR or pdfplumber/pymupdf text extraction as fallback.
-    Used for photos and scanned PDFs, where there's no reliable selectable text layer.
+    """Extract {data, tables, raw_text, accuracy_score, validation} for photos and
+    scanned PDFs, where there's no reliable selectable text layer.
+
+    Photos (is_pdf=False) are Gemini Vision only: there is no local OCR fallback, so
+    if Gemini is unavailable or fails, this raises rather than returning a less
+    reliable Tesseract-based guess. Scanned PDF pages still fall back to
+    pdfplumber/pymupdf + local Tesseract/OpenCV OCR via process_pdf_bytes, since
+    that path has no vision-model alternative today.
     """
     resolved_mime = _detect_mime_type(file_bytes, is_pdf, mime_type)
     api_key, _ = get_gemini_config()
-    fallback_reason: str | None = None
 
+    if not api_key and not is_pdf:
+        raise RuntimeError("Vision extraction unavailable: GEMINI_API_KEY is not configured")
+
+    fallback_reason: str | None = None
     if api_key:
         try:
             gemini_result = extract_with_gemini(file_bytes, resolved_mime)
             validation = validate_extracted_payload(
                 gemini_result["data"], gemini_result["tables"]
             )
-            score = gemini_result["accuracy_score"] - min(
-                20, len(validation.get("warnings") or []) * 5
-            )
-            gemini_result["accuracy_score"] = max(0, min(100, score))
+            gemini_result["accuracy_score"] = validation.pop("accuracy_score")
             gemini_result["validation"] = validation
             return gemini_result
         except Exception as exc:
+            if not is_pdf:
+                raise RuntimeError(f"Vision extraction unavailable: {exc}") from exc
             fallback_reason = str(exc)
 
-    if is_pdf:
-        raw_text, data_obj, tables, engine = process_pdf_bytes(file_bytes)
-    else:
-        raw_text, data_obj, tables = process_image_bytes(file_bytes)
-        engine = "opencv+tesseract" if _HAS_CV2 else "pillow+tesseract"
+    raw_text, data_obj, tables, engine = process_pdf_bytes(file_bytes)
 
     validation = validate_extracted_payload(data_obj, tables)
-    accuracy_score = _compute_fallback_accuracy(data_obj, tables, validation, is_pdf)
+    accuracy_score = validation.pop("accuracy_score")
 
     payload: dict[str, Any] = {
         "data": data_obj,
